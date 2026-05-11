@@ -1,6 +1,10 @@
 from datetime import datetime
 from enum import Enum
-from ..extensions import db
+
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy.orm import relationship
+
+from ..db import Base
 
 
 class JobStatus(str, Enum):
@@ -24,23 +28,23 @@ TRANSITIONS: dict[JobStatus, set[JobStatus]] = {
 }
 
 
-class Job(db.Model):
+class Job(Base):
     __tablename__ = "jobs"
 
-    id = db.Column(db.Integer, primary_key=True)
-    customer_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
-    title = db.Column(db.String(255), nullable=False)
-    wall_width_mm = db.Column(db.Integer, nullable=False)
-    wall_height_mm = db.Column(db.Integer, nullable=False)
-    status = db.Column(db.String(16), nullable=False, default=JobStatus.DRAFT.value)
-    submitted_at = db.Column(db.DateTime)  # customer submitted -> editor read-only until operator acts
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    id = Column(Integer, primary_key=True)
+    customer_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    title = Column(String(255), nullable=False)
+    wall_width_mm = Column(Integer, nullable=False)
+    wall_height_mm = Column(Integer, nullable=False)
+    status = Column(String(16), nullable=False, default=JobStatus.DRAFT.value)
+    submitted_at = Column(DateTime)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
-    customer = db.relationship("User", backref="jobs")
-    photos = db.relationship("Photo", backref="job", cascade="all, delete-orphan", lazy="select")
-    panels = db.relationship("Panel", backref="job", cascade="all, delete-orphan", lazy="select")
-    proofs = db.relationship("Proof", backref="job", cascade="all, delete-orphan", lazy="select")
+    customer = relationship("User", backref="jobs")
+    photos = relationship("Photo", backref="job", cascade="all, delete-orphan", lazy="select")
+    panels = relationship("Panel", backref="job", cascade="all, delete-orphan", lazy="select")
+    proofs = relationship("Proof", backref="job", cascade="all, delete-orphan", lazy="select")
 
     def can_transition_to(self, new_status: JobStatus) -> bool:
         try:

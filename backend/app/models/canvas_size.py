@@ -1,21 +1,28 @@
 from datetime import datetime
-from ..extensions import db
+
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy.orm import relationship
+
+from ..db import Base
 
 
-class CanvasSize(db.Model):
+class CanvasSize(Base):
     __tablename__ = "canvas_sizes"
 
-    id = db.Column(db.Integer, primary_key=True)
-    name = db.Column(db.String(120), nullable=False)
-    width_mm = db.Column(db.Integer, nullable=False)
-    height_mm = db.Column(db.Integer, nullable=False)
-    thickness_mm = db.Column(db.Integer, nullable=False, default=20)
-    price_cents = db.Column(db.Integer, nullable=False, default=0)
-    active = db.Column(db.Boolean, default=True, nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    id = Column(Integer, primary_key=True)
+    name = Column(String(120), nullable=False)
+    width_mm = Column(Integer, nullable=False)
+    height_mm = Column(Integer, nullable=False)
+    thickness_mm = Column(Integer, nullable=False, default=20)
+    price_cents = Column(Integer, nullable=False, default=0)
+    active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
-    holes = db.relationship(
-        "HolePosition", backref="canvas_size", cascade="all, delete-orphan", order_by="HolePosition.id"
+    holes = relationship(
+        "HolePosition",
+        backref="canvas_size",
+        cascade="all, delete-orphan",
+        order_by="HolePosition.id",
     )
 
     def to_dict(self):
@@ -31,7 +38,7 @@ class CanvasSize(db.Model):
         }
 
 
-class HolePosition(db.Model):
+class HolePosition(Base):
     """Hole position stored in MILLIMETRES relative to panel top-left.
 
     x_mm grows to the right, y_mm grows down. The canonical local frame.
@@ -39,11 +46,11 @@ class HolePosition(db.Model):
 
     __tablename__ = "hole_positions"
 
-    id = db.Column(db.Integer, primary_key=True)
-    canvas_size_id = db.Column(db.Integer, db.ForeignKey("canvas_sizes.id"), nullable=False, index=True)
-    label = db.Column(db.String(120), nullable=False, default="hole")
-    x_mm = db.Column(db.Float, nullable=False)
-    y_mm = db.Column(db.Float, nullable=False)
+    id = Column(Integer, primary_key=True)
+    canvas_size_id = Column(Integer, ForeignKey("canvas_sizes.id"), nullable=False, index=True)
+    label = Column(String(120), nullable=False, default="hole")
+    x_mm = Column(Float, nullable=False)
+    y_mm = Column(Float, nullable=False)
 
     def to_dict(self):
         return {

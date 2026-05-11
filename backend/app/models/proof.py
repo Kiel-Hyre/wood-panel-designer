@@ -1,16 +1,19 @@
 from datetime import datetime
-from ..extensions import db
+
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, Text
+
+from ..db import Base
 
 
-class Proof(db.Model):
+class Proof(Base):
     __tablename__ = "proofs"
 
-    id = db.Column(db.Integer, primary_key=True)
-    job_id = db.Column(db.Integer, db.ForeignKey("jobs.id"), nullable=False, index=True)
-    sent_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
-    approved_at = db.Column(db.DateTime)
-    changes_requested_at = db.Column(db.DateTime)
-    notes = db.Column(db.Text)
+    id = Column(Integer, primary_key=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
+    sent_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    approved_at = Column(DateTime)
+    changes_requested_at = Column(DateTime)
+    notes = Column(Text)
 
     def to_dict(self):
         return {

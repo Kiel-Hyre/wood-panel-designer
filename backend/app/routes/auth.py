@@ -1,49 +1,56 @@
-from email_validator import validate_email, EmailNotValidError
-from flask import Blueprint, jsonify, request
-from flask_jwt_extended import create_access_token
-from ..extensions import db
+from email_validator import EmailNotValidError, validate_email
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..deps import create_token, get_current_user
 from ..models import User
-from ._helpers import current_user, err
 
-bp = Blueprint("auth", __name__)
+router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
-@bp.post("/signup")
-def signup():
-    data = request.get_json(silent=True) or {}
-    email = (data.get("email") or "").strip().lower()
-    password = data.get("password") or ""
+class Credentials(BaseModel):
+    email: str
+    password: str
+
+
+def _token_response(user: User) -> dict:
+    return {"token": create_token(user.id), "user": user.to_dict()}
+
+
+@router.post("/signup")
+def signup(body: Credentials, db: Session = Depends(get_db)):
+    email = (body.email or "").strip().lower()
+    password = body.password or ""
     if not email or not password:
-        return err("email and password are required")
+        raise HTTPException(400, "email and password are required")
     try:
         validate_email(email, check_deliverability=False)
     except EmailNotValidError as e:
-        return err(str(e))
+        raise HTTPException(400, str(e))
     if len(password) < 8:
-        return err("password must be at least 8 characters")
-    if User.query.filter_by(email=email).first():
-        return err("email already registered", 409)
+        raise HTTPException(400, "password must be at least 8 characters")
+    if db.scalar(select(User).filter_by(email=email)):
+        raise HTTPException(409, "email already registered")
     user = User(email=email, role="customer")
     user.set_password(password)
-    db.session.add(user)
-    db.session.commit()
-    token = create_access_token(identity=str(user.id))
-    return jsonify({"token": token, "user": user.to_dict()})
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return _token_response(user)
 
 
-@bp.post("/login")
-def login():
-    data = request.get_json(silent=True) or {}
-    email = (data.get("email") or "").strip().lower()
-    password = data.get("password") or ""
-    user = User.query.filter_by(email=email).first()
-    if not user or not user.check_password(password):
-        return err("invalid credentials", 401)
-    token = create_access_token(identity=str(user.id))
-    return jsonify({"token": token, "user": user.to_dict()})
+@router.post("/login")
+def login(body: Credentials, db: Session = Depends(get_db)):
+    email = (body.email or "").strip().lower()
+    user = db.scalar(select(User).filter_by(email=email))
+    if not user or not user.check_password(body.password or ""):
+        raise HTTPException(401, "invalid credentials")
+    return _token_response(user)
 
 
-@bp.get("/me")
-def me():
-    user = current_user()
-    return jsonify({"user": user.to_dict()})
+@router.get("/me")
+def me(user: User = Depends(get_current_user)):
+    return {"user": user.to_dict()}

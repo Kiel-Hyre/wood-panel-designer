@@ -1,20 +1,23 @@
 from datetime import datetime
-from ..extensions import db
+
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, String
+
+from ..db import Base
 
 
-class Photo(db.Model):
+class Photo(Base):
     __tablename__ = "photos"
 
-    id = db.Column(db.Integer, primary_key=True)
-    job_id = db.Column(db.Integer, db.ForeignKey("jobs.id"), nullable=False, index=True)
-    object_key = db.Column(db.String(512), nullable=False)
-    filename = db.Column(db.String(255), nullable=False)
-    content_type = db.Column(db.String(64), nullable=False)
-    width_px = db.Column(db.Integer)
-    height_px = db.Column(db.Integer)
-    bytes = db.Column(db.BigInteger)
-    uploaded = db.Column(db.Boolean, default=False, nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    id = Column(Integer, primary_key=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
+    object_key = Column(String(512), nullable=False)
+    filename = Column(String(255), nullable=False)
+    content_type = Column(String(64), nullable=False)
+    width_px = Column(Integer)
+    height_px = Column(Integer)
+    bytes = Column(BigInteger)
+    uploaded = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     def to_dict(self):
         return {

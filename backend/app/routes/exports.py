@@ -1,21 +1,30 @@
 import io
-from flask import Blueprint, jsonify, send_file
-from ..models import JobStatus
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..deps import get_current_user, get_owned_job, require_operator
+from ..models import JobStatus, User
 from ..services.print_master import build_print_master_zip
-from ._helpers import current_user, get_owned_job, operator_required, err
 
-bp = Blueprint("exports", __name__)
+router = APIRouter(prefix="/api/jobs", tags=["exports"])
 
 
-@bp.get("/<int:job_id>/print-master.zip")
-@operator_required
-def print_master(job_id: int):
-    user = current_user()
-    job = get_owned_job(job_id, user)
+@router.get("/{job_id}/print-master.zip", dependencies=[Depends(require_operator)])
+def print_master(
+    job_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    job = get_owned_job(job_id, db, user)
     if job.status not in {JobStatus.APPROVED.value, JobStatus.PRINTED.value, JobStatus.SHIPPED.value}:
-        return err("print master is only available once a job is approved", 400)
+        raise HTTPException(400, "print master is only available once a job is approved")
     buf = io.BytesIO()
     build_print_master_zip(job, buf)
-    buf.seek(0)
-    return send_file(buf, mimetype="application/zip", as_attachment=True,
-                     download_name=f"job-{job.id}-print-master.zip")
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="job-{job.id}-print-master.zip"'},
+    )

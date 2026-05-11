@@ -2,11 +2,13 @@
 so a reviewer can see the wall editor with photos and panels without uploading.
 """
 import io
-from PIL import Image, ImageDraw
 
-from ..extensions import db
-from ..models import Job, JobStatus, Photo, CanvasSize, Panel
-from . import s3
+from PIL import Image, ImageDraw
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..models import CanvasSize, Job, JobStatus, Panel, Photo
+from . import get_storage
 
 
 PALETTES = [
@@ -29,7 +31,6 @@ def _placeholder_jpeg(width: int, height: int, idx: int, label: str) -> bytes:
         g = int(top[1] * (1 - t) + bot[1] * t)
         b = int(top[2] * (1 - t) + bot[2] * t)
         draw.line([(0, y), (width, y)], fill=(r, g, b))
-    # Faint decorative circles so the photo has structure when cropped/rotated.
     for r in (180, 120, 60):
         draw.ellipse(
             [(width // 2 - r, height // 2 - r), (width // 2 + r, height // 2 + r)],
@@ -41,11 +42,10 @@ def _placeholder_jpeg(width: int, height: int, idx: int, label: str) -> bytes:
     return buf.getvalue()
 
 
-def build_demo_job(customer_id: int) -> Job:
-    """Creates a customer-owned demo job with placeholder photos and a layout.
+def build_demo_job(db: Session, customer_id: int) -> Job:
+    """Creates a customer-owned demo job with placeholder photos and a layout."""
+    storage = get_storage()
 
-    Returns the freshly-created Job (already committed).
-    """
     job = Job(
         customer_id=customer_id,
         title="Demo: gallery wall",
@@ -53,14 +53,14 @@ def build_demo_job(customer_id: int) -> Job:
         wall_height_mm=1500,
         status=JobStatus.ARRANGING.value,
     )
-    db.session.add(job)
-    db.session.flush()
+    db.add(job)
+    db.flush()
 
     photos: list[Photo] = []
     for i, name in enumerate(["sunset", "ocean", "forest", "lavender"]):
         data = _placeholder_jpeg(1200, 900, i, name.upper())
-        key = s3.make_object_key(job.id, f"demo-{name}.jpg")
-        s3.put_bytes(key, data, "image/jpeg")
+        key = storage.make_object_key(job.id, f"demo-{name}.jpg")
+        storage.put_bytes(key, data, "image/jpeg")
         p = Photo(
             job_id=job.id,
             object_key=key,
@@ -70,15 +70,15 @@ def build_demo_job(customer_id: int) -> Job:
             bytes=len(data),
             uploaded=True,
         )
-        db.session.add(p)
+        db.add(p)
         photos.append(p)
-    db.session.flush()
+    db.flush()
 
-    # Pick a few catalog sizes. Fall back to whatever exists if our preferred ones don't.
-    catalog = CanvasSize.query.filter_by(active=True).order_by(CanvasSize.width_mm).all()
+    catalog = db.scalars(
+        select(CanvasSize).filter_by(active=True).order_by(CanvasSize.width_mm)
+    ).all()
     if not catalog:
-        # Without a catalog we can't place panels; commit photos only.
-        db.session.commit()
+        db.commit()
         return job
 
     def pick(target_w: int, target_h: int) -> CanvasSize:
@@ -104,6 +104,7 @@ def build_demo_job(customer_id: int) -> Job:
             z=i,
             label=label,
         )
-        db.session.add(panel)
-    db.session.commit()
+        db.add(panel)
+    db.commit()
+    db.refresh(job)
     return job

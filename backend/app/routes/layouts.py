@@ -1,88 +1,103 @@
-from flask import Blueprint, jsonify, request
-from ..extensions import db
-from ..models import Panel, CanvasSize, Photo, JobStatus
-from ._helpers import current_user, get_owned_job, err
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-bp = Blueprint("layouts", __name__)
+from ..db import get_db
+from ..deps import get_current_user, get_owned_job
+from ..models import CanvasSize, JobStatus, Panel, Photo, User
+
+router = APIRouter(prefix="/api/jobs", tags=["layouts"])
+
+
+class PanelBody(BaseModel):
+    id: int | None = None
+    canvas_size_id: int | None = None
+    photo_id: int | None = None
+    x_mm: float | None = 0
+    y_mm: float | None = 0
+    rotation_deg: float | None = 0
+    z: int | None = None
+    label: str | None = None
+
+
+class LayoutBody(BaseModel):
+    panels: list[PanelBody] = []
 
 
 def _ensure_editable(job, user):
-    """Customers cannot edit during PROOFING, after submission, or after approval."""
     if user.role == "operator":
-        return None
+        return
     if job.submitted_at is not None:
-        return err("layout is read-only because the job is submitted for review", 423)
+        raise HTTPException(423, "layout is read-only because the job is submitted for review")
     if job.status == JobStatus.PROOFING.value:
-        return err("layout is read-only while a proof is under review", 423)
+        raise HTTPException(423, "layout is read-only while a proof is under review")
     if job.status in {JobStatus.APPROVED.value, JobStatus.PRINTED.value, JobStatus.SHIPPED.value}:
-        return err("layout is locked after approval", 423)
-    return None
+        raise HTTPException(423, "layout is locked after approval")
 
 
-@bp.get("/<int:job_id>/layout")
-def get_layout(job_id: int):
-    user = current_user()
-    job = get_owned_job(job_id, user)
-    panels = Panel.query.filter_by(job_id=job.id).order_by(Panel.z, Panel.id).all()
-    return jsonify({
+@router.get("/{job_id}/layout")
+def get_layout(
+    job_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    job = get_owned_job(job_id, db, user)
+    panels = db.scalars(
+        select(Panel).filter_by(job_id=job.id).order_by(Panel.z, Panel.id)
+    ).all()
+    return {
         "panels": [p.to_dict() for p in panels],
         "wall_width_mm": job.wall_width_mm,
         "wall_height_mm": job.wall_height_mm,
         "status": job.status,
-    })
+    }
 
 
-@bp.put("/<int:job_id>/layout")
-def replace_layout(job_id: int):
-    """Replace the full panel list in a single autosave call.
-
-    Body: {"panels": [{"id"?: int, "canvas_size_id": int, "photo_id"?: int,
-                        "x_mm": float, "y_mm": float, "rotation_deg": float,
-                        "z": int, "label"?: str}, ...]}
-    """
-    user = current_user()
-    job = get_owned_job(job_id, user)
-    block = _ensure_editable(job, user)
-    if block:
-        return block
-    data = request.get_json(silent=True) or {}
-    incoming = data.get("panels") or []
+@router.put("/{job_id}/layout")
+def replace_layout(
+    job_id: int,
+    body: LayoutBody,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Replace the full panel list in a single autosave call."""
+    job = get_owned_job(job_id, db, user)
+    _ensure_editable(job, user)
     new_panels: list[Panel] = []
-    for idx, p in enumerate(incoming):
-        try:
-            cs_id = int(p["canvas_size_id"])
-        except (KeyError, TypeError, ValueError):
-            return err(f"panel[{idx}]: canvas_size_id required")
-        cs = CanvasSize.query.get(cs_id)
+    for idx, p in enumerate(body.panels):
+        if p.canvas_size_id is None:
+            raise HTTPException(400, f"panel[{idx}]: canvas_size_id required")
+        cs = db.get(CanvasSize, int(p.canvas_size_id))
         if cs is None:
-            return err(f"panel[{idx}]: canvas size {cs_id} not found")
-        photo_id = p.get("photo_id")
-        if photo_id is not None:
-            ph = Photo.query.get(int(photo_id))
+            raise HTTPException(400, f"panel[{idx}]: canvas size {p.canvas_size_id} not found")
+        if p.photo_id is not None:
+            ph = db.get(Photo, int(p.photo_id))
             if ph is None or ph.job_id != job.id:
-                return err(f"panel[{idx}]: photo {photo_id} not in this job")
+                raise HTTPException(400, f"panel[{idx}]: photo {p.photo_id} not in this job")
         try:
-            x = float(p.get("x_mm", 0))
-            y = float(p.get("y_mm", 0))
-            rot = float(p.get("rotation_deg", 0))
-            z = int(p.get("z", idx))
+            x = float(p.x_mm or 0)
+            y = float(p.y_mm or 0)
+            rot = float(p.rotation_deg or 0)
+            z = int(p.z if p.z is not None else idx)
         except (TypeError, ValueError):
-            return err(f"panel[{idx}]: numeric fields must be numbers")
+            raise HTTPException(400, f"panel[{idx}]: numeric fields must be numbers")
         new_panels.append(Panel(
             job_id=job.id,
             canvas_size_id=cs.id,
-            photo_id=int(photo_id) if photo_id is not None else None,
+            photo_id=int(p.photo_id) if p.photo_id is not None else None,
             x_mm=x, y_mm=y, rotation_deg=rot, z=z,
-            label=(p.get("label") or None),
+            label=(p.label or None),
         ))
-    for old in Panel.query.filter_by(job_id=job.id).all():
-        db.session.delete(old)
-    db.session.flush()
+    for old in db.scalars(select(Panel).filter_by(job_id=job.id)).all():
+        db.delete(old)
+    db.flush()
     for np in new_panels:
-        db.session.add(np)
-    # Bump status when a customer starts arranging.
+        db.add(np)
     if user.role == "customer" and job.status == JobStatus.UPLOADED.value and new_panels:
         job.status = JobStatus.ARRANGING.value
-    db.session.commit()
-    panels = Panel.query.filter_by(job_id=job.id).order_by(Panel.z, Panel.id).all()
-    return jsonify({"panels": [p.to_dict() for p in panels], "status": job.status})
+    db.commit()
+    panels = db.scalars(
+        select(Panel).filter_by(job_id=job.id).order_by(Panel.z, Panel.id)
+    ).all()
+    return {"panels": [p.to_dict() for p in panels], "status": job.status}

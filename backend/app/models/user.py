@@ -1,18 +1,21 @@
 import hashlib
 import secrets
 from datetime import datetime
-from ..extensions import db
+
+from sqlalchemy import Column, DateTime, Integer, String
+
+from ..db import Base
 
 
-class User(db.Model):
+class User(Base):
     __tablename__ = "users"
 
-    id = db.Column(db.Integer, primary_key=True)
-    email = db.Column(db.String(255), unique=True, nullable=False, index=True)
-    password_salt = db.Column(db.String(64), nullable=False)
-    password_hash = db.Column(db.String(128), nullable=False)
-    role = db.Column(db.String(16), nullable=False, default="customer")
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    id = Column(Integer, primary_key=True)
+    email = Column(String(255), unique=True, nullable=False, index=True)
+    password_salt = Column(String(64), nullable=False)
+    password_hash = Column(String(128), nullable=False)
+    role = Column(String(16), nullable=False, default="customer")
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     @staticmethod
     def _hash(password: str, salt: str) -> str:

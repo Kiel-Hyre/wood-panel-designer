@@ -1,33 +1,47 @@
 import io
-from flask import Blueprint, jsonify, request
-from PIL import Image
-from ..extensions import db
-from ..models import Photo, JobStatus
-from ..services import s3
-from ._helpers import current_user, get_owned_job, err
 
-bp = Blueprint("photos", __name__)
+from fastapi import APIRouter, Depends, HTTPException
+from PIL import Image
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..deps import get_current_user, get_owned_job
+from ..models import JobStatus, Photo, User
+from ..services import get_storage
+
+router = APIRouter(prefix="/api/jobs", tags=["photos"])
 
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
 
-@bp.post("/<int:job_id>/photos/presign")
-def presign(job_id: int):
-    """Customer calls this to register a photo and get a presigned PUT URL.
+class PresignBody(BaseModel):
+    filename: str | None = "photo.jpg"
+    content_type: str | None = "image/jpeg"
 
-    Frontend then PUTs the file directly to object storage. After upload it
-    calls /complete to mark the row uploaded and (optionally) record dims.
+
+@router.post("/{job_id}/photos/presign")
+def presign(
+    job_id: int,
+    body: PresignBody,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Register a photo row, return a URL the browser PUTs the file to.
+
+    In local-storage mode the URL points to /api/uploads/<key> (HMAC-signed).
+    In S3 mode it's a real S3 presigned PUT. The frontend doesn't care which.
     """
-    user = current_user()
-    job = get_owned_job(job_id, user)
+    job = get_owned_job(job_id, db, user)
     if job.status not in {JobStatus.DRAFT.value, JobStatus.UPLOADED.value, JobStatus.ARRANGING.value}:
-        return err(f"cannot add photos in status {job.status}")
-    data = request.get_json(silent=True) or {}
-    filename = (data.get("filename") or "").strip() or "photo.jpg"
-    content_type = (data.get("content_type") or "image/jpeg").strip().lower()
+        raise HTTPException(400, f"cannot add photos in status {job.status}")
+    filename = (body.filename or "").strip() or "photo.jpg"
+    content_type = (body.content_type or "image/jpeg").strip().lower()
     if content_type not in ALLOWED_TYPES:
-        return err(f"unsupported type {content_type}; allowed: {sorted(ALLOWED_TYPES)}")
-    key = s3.make_object_key(job_id, filename)
+        raise HTTPException(400, f"unsupported type {content_type}; allowed: {sorted(ALLOWED_TYPES)}")
+    storage = get_storage()
+    key = storage.make_object_key(job_id, filename)
     photo = Photo(
         job_id=job_id,
         object_key=key,
@@ -35,59 +49,74 @@ def presign(job_id: int):
         content_type=content_type,
         uploaded=False,
     )
-    db.session.add(photo)
-    db.session.commit()
-    url = s3.presign_put(key, content_type)
-    return jsonify({"photo": photo.to_dict(), "url": url, "method": "PUT", "headers": {"Content-Type": content_type}})
+    db.add(photo)
+    db.commit()
+    db.refresh(photo)
+    up = storage.upload_url(key, content_type)
+    return {"photo": photo.to_dict(), **up}
 
 
-@bp.post("/<int:job_id>/photos/<int:photo_id>/complete")
-def complete(job_id: int, photo_id: int):
-    user = current_user()
-    job = get_owned_job(job_id, user)
-    photo = Photo.query.get(photo_id)
+@router.post("/{job_id}/photos/{photo_id}/complete")
+def complete(
+    job_id: int,
+    photo_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    job = get_owned_job(job_id, db, user)
+    photo = db.get(Photo, photo_id)
     if not photo or photo.job_id != job.id:
-        return err("photo not found", 404)
-    head = s3.head_object(photo.object_key)
+        raise HTTPException(404, "photo not found")
+    storage = get_storage()
+    head = storage.head(photo.object_key)
     if head is None:
-        return err("upload not found in storage", 400)
+        raise HTTPException(400, "upload not found in storage")
     photo.bytes = head.get("ContentLength")
     photo.uploaded = True
-    # Read dimensions for downstream sizing (best-effort).
     try:
-        data = s3.get_bytes(photo.object_key)
+        data = storage.get_bytes(photo.object_key)
         with Image.open(io.BytesIO(data)) as img:
             photo.width_px, photo.height_px = img.size
     except Exception:
         pass
     if job.status == JobStatus.DRAFT.value:
         job.status = JobStatus.UPLOADED.value
-    db.session.commit()
-    return jsonify({"photo": photo.to_dict()})
+    db.commit()
+    db.refresh(photo)
+    return {"photo": photo.to_dict()}
 
 
-@bp.get("/<int:job_id>/photos")
-def list_photos(job_id: int):
-    user = current_user()
-    job = get_owned_job(job_id, user)
+@router.get("/{job_id}/photos")
+def list_photos(
+    job_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    job = get_owned_job(job_id, db, user)
+    storage = get_storage()
+    photos = db.scalars(select(Photo).filter_by(job_id=job.id)).all()
     out = []
-    for p in job.photos:
+    for p in photos:
         d = p.to_dict()
         if p.uploaded:
-            d["url"] = s3.presign_get(p.object_key)
+            d["url"] = storage.download_url(p.object_key)
         out.append(d)
-    return jsonify({"photos": out})
+    return {"photos": out}
 
 
-@bp.delete("/<int:job_id>/photos/<int:photo_id>")
-def delete_photo(job_id: int, photo_id: int):
-    user = current_user()
-    job = get_owned_job(job_id, user)
+@router.delete("/{job_id}/photos/{photo_id}")
+def delete_photo(
+    job_id: int,
+    photo_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    job = get_owned_job(job_id, db, user)
     if job.status not in {JobStatus.DRAFT.value, JobStatus.UPLOADED.value, JobStatus.ARRANGING.value}:
-        return err(f"cannot delete photos in status {job.status}")
-    photo = Photo.query.get(photo_id)
+        raise HTTPException(400, f"cannot delete photos in status {job.status}")
+    photo = db.get(Photo, photo_id)
     if not photo or photo.job_id != job.id:
-        return err("photo not found", 404)
-    db.session.delete(photo)
-    db.session.commit()
-    return jsonify({"ok": True})
+        raise HTTPException(404, "photo not found")
+    db.delete(photo)
+    db.commit()
+    return {"ok": True}

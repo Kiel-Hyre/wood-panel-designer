@@ -1,87 +1,77 @@
+# Default dev setup: one container running FastAPI + the built Vue frontend.
+# Data (SQLite DB + uploaded photos) lives in ./data on the host.
+#
+# To flip to Postgres:  set DATABASE_URL=postgresql+psycopg2://... and add a db service.
+# To flip to MinIO/S3:  set STORAGE_BACKEND=s3 and the S3_* vars, add a minio service.
+# Example overrides for both live commented at the bottom of this file.
+
 services:
-  db:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: panels
-      POSTGRES_PASSWORD: panels
-      POSTGRES_DB: panels
-    ports:
-      - "5432:5432"
-    volumes:
-      - db-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U panels"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: minio
-      MINIO_ROOT_PASSWORD: minio12345
-      MINIO_API_CORS_ALLOW_ORIGIN: "*"
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    volumes:
-      - minio-data:/data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/ready"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
-  minio-init:
-    image: minio/mc:latest
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 minio minio12345;
-      mc mb -p local/panels || true;
-      mc anonymous set download local/panels || true;
-      "
-    # MinIO permits cross-origin PUTs from any origin by default for
-    # presigned URLs; if you put a stricter reverse proxy in front, set
-    # MINIO_API_CORS_ALLOW_ORIGIN to your frontend origin on the minio
-    # service.
-
-  backend:
-    build: ./backend
-    depends_on:
-      db:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
-    environment:
-      DATABASE_URL: postgresql+psycopg2://panels:panels@db:5432/panels
-      JWT_SECRET: dev-change-me
-      S3_ENDPOINT_INTERNAL: http://minio:9000
-      S3_ENDPOINT_PUBLIC: http://localhost:9000
-      S3_REGION: us-east-1
-      S3_BUCKET: panels
-      S3_ACCESS_KEY: minio
-      S3_SECRET_KEY: minio12345
-      CORS_ORIGINS: http://localhost:5173
-      SEED_OPERATOR_EMAIL: ops@example.com
-      SEED_OPERATOR_PASSWORD: opspass123
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
     ports:
       - "8000:8000"
-    command: ["./entrypoint.sh"]
-
-  frontend:
-    build: ./frontend
-    depends_on:
-      - backend
+    volumes:
+      - ./data:/app/data
     environment:
-      VITE_API_BASE: http://localhost:8000
-    ports:
-      - "5173:5173"
-    command: ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
+      # --- core ---
+      DATABASE_URL: sqlite:///./data/app.db
+      JWT_SECRET: dev-change-me
+      # --- storage: local (default) or s3 ---
+      STORAGE_BACKEND: local
+      LOCAL_UPLOAD_ROOT: ./data/uploads
+      # --- CORS: same-origin is implicit; add extra origins (e.g. Vite dev) if needed ---
+      CORS_ORIGINS: http://localhost:8000
+      # --- frontend bundle baked into the image ---
+      STATIC_ROOT: ./frontend_dist
+      # --- seed creds (operator login for the demo) ---
+      SEED_OPERATOR_EMAIL: ops@example.com
+      SEED_OPERATOR_PASSWORD: opspass123
 
-volumes:
-  db-data:
-  minio-data:
+# ----------------------------------------------------------------------------
+# To switch to Postgres, uncomment the db service and override DATABASE_URL
+# on the app service:
+#
+#   db:
+#     image: postgres:16-alpine
+#     environment:
+#       POSTGRES_USER: panels
+#       POSTGRES_PASSWORD: panels
+#       POSTGRES_DB: panels
+#     volumes:
+#       - db-data:/var/lib/postgresql/data
+#     healthcheck:
+#       test: ["CMD-SHELL", "pg_isready -U panels"]
+#       interval: 3s
+#
+# Then on the app service:
+#   environment:
+#     DATABASE_URL: postgresql+psycopg2://panels:panels@db:5432/panels
+#   depends_on:
+#     db: { condition: service_healthy }
+#
+# To switch to MinIO, uncomment the minio service and override STORAGE_BACKEND
+# (this re-uses the existing S3 client; works with MinIO, AWS S3, Cloudflare R2):
+#
+#   minio:
+#     image: minio/minio:latest
+#     command: server /data --console-address ":9001"
+#     environment:
+#       MINIO_ROOT_USER: minio
+#       MINIO_ROOT_PASSWORD: minio12345
+#     ports: ["9000:9000", "9001:9001"]
+#     volumes: [ "minio-data:/data" ]
+#
+# Then on the app service:
+#   environment:
+#     STORAGE_BACKEND: s3
+#     S3_ENDPOINT_INTERNAL: http://minio:9000
+#     S3_ENDPOINT_PUBLIC: http://localhost:9000
+#     S3_BUCKET: panels
+#     S3_ACCESS_KEY: minio
+#     S3_SECRET_KEY: minio12345
+#
+# volumes:
+#   db-data:
+#   minio-data:

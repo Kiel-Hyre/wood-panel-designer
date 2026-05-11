@@ -1,65 +1,81 @@
-import os
-from flask import Flask, jsonify
-from flask_cors import CORS
-from flask_jwt_extended import JWTManager
-from .extensions import db
-from .config import Config
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import get_config
+from .db import Base, get_engine
+from .services import get_storage
 
 
-def create_app(config: Config | None = None) -> Flask:
-    app = Flask(__name__)
-    cfg = config or Config.from_env()
-    app.config.update(
-        SQLALCHEMY_DATABASE_URI=cfg.database_url,
-        SQLALCHEMY_TRACK_MODIFICATIONS=False,
-        JWT_SECRET_KEY=cfg.jwt_secret,
-        JWT_ACCESS_TOKEN_EXPIRES=False,
-        MAX_CONTENT_LENGTH=32 * 1024 * 1024,
-        APP_CONFIG=cfg,
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Register all model classes so create_all sees them.
+    from . import models  # noqa: F401
+    Base.metadata.create_all(bind=get_engine())
+    try:
+        get_storage().ensure_ready()
+    except Exception as e:
+        import sys
+        print(f"warning: storage ensure_ready failed: {e}", file=sys.stderr)
+    yield
+
+
+def create_app() -> FastAPI:
+    cfg = get_config()
+    app = FastAPI(lifespan=lifespan, title="moshe")
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cfg.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
 
-    db.init_app(app)
-    JWTManager(app)
-    CORS(
-        app,
-        resources={r"/api/*": {"origins": cfg.cors_origins}},
-        supports_credentials=True,
-    )
+    from .routes.auth import router as auth_r
+    from .routes.catalog import router as catalog_r
+    from .routes.demo import router as demo_r
+    from .routes.exports import router as exports_r
+    from .routes.jobs import router as jobs_r
+    from .routes.layouts import router as layouts_r
+    from .routes.operator import router as operator_r
+    from .routes.photos import router as photos_r
+    from .routes.proofs import router as proofs_r
+    from .routes.uploads import router as uploads_r
 
-    from .routes.auth import bp as auth_bp
-    from .routes.jobs import bp as jobs_bp
-    from .routes.photos import bp as photos_bp
-    from .routes.layouts import bp as layouts_bp
-    from .routes.catalog import bp as catalog_bp
-    from .routes.proofs import bp as proofs_bp
-    from .routes.exports import bp as exports_bp
-    from .routes.operator import bp as operator_bp
-    from .routes.demo import bp as demo_bp
-
-    app.register_blueprint(auth_bp, url_prefix="/api/auth")
-    app.register_blueprint(jobs_bp, url_prefix="/api/jobs")
-    app.register_blueprint(photos_bp, url_prefix="/api/jobs")
-    app.register_blueprint(layouts_bp, url_prefix="/api/jobs")
-    app.register_blueprint(proofs_bp, url_prefix="/api/jobs")
-    app.register_blueprint(exports_bp, url_prefix="/api/jobs")
-    app.register_blueprint(catalog_bp, url_prefix="/api/catalog")
-    app.register_blueprint(operator_bp, url_prefix="/api/operator")
-    app.register_blueprint(demo_bp, url_prefix="/api/demo")
+    for r in (auth_r, jobs_r, photos_r, layouts_r, catalog_r,
+              proofs_r, exports_r, operator_r, demo_r, uploads_r):
+        app.include_router(r)
 
     @app.get("/api/health")
     def health():
-        return jsonify({"ok": True})
+        return {"ok": True}
 
-    @app.errorhandler(400)
-    def bad_request(e):
-        return jsonify({"error": str(e.description) if hasattr(e, "description") else "bad request"}), 400
+    # Serve the built frontend (if present) at the root.
+    dist = Path(cfg.static_root)
+    if dist.is_dir():
+        assets = dist / "assets"
+        if assets.is_dir():
+            app.mount("/assets", StaticFiles(directory=assets), name="assets")
+        index = dist / "index.html"
 
-    @app.errorhandler(403)
-    def forbidden(e):
-        return jsonify({"error": "forbidden"}), 403
-
-    @app.errorhandler(404)
-    def not_found(e):
-        return jsonify({"error": "not found"}), 404
+        @app.get("/{full_path:path}")
+        def spa(full_path: str):
+            # 404 unknown /api routes instead of returning index.html.
+            if full_path.startswith("api/") or full_path == "api":
+                raise HTTPException(404, "not found")
+            target = dist / full_path
+            if full_path and target.is_file():
+                return FileResponse(target)
+            if index.is_file():
+                return FileResponse(index)
+            raise HTTPException(404, "frontend not built")
 
     return app
+
+
+app = create_app()

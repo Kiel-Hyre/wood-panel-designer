@@ -1,8 +1,12 @@
 from datetime import datetime
-from ..extensions import db
+
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy.orm import relationship
+
+from ..db import Base
 
 
-class Panel(db.Model):
+class Panel(Base):
     """A placed canvas on the wall.
 
     Position is the panel's TOP-LEFT in wall coordinates (mm, origin top-left).
@@ -12,21 +16,21 @@ class Panel(db.Model):
 
     __tablename__ = "panels"
 
-    id = db.Column(db.Integer, primary_key=True)
-    job_id = db.Column(db.Integer, db.ForeignKey("jobs.id"), nullable=False, index=True)
-    canvas_size_id = db.Column(db.Integer, db.ForeignKey("canvas_sizes.id"), nullable=False)
-    photo_id = db.Column(db.Integer, db.ForeignKey("photos.id"))
+    id = Column(Integer, primary_key=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
+    canvas_size_id = Column(Integer, ForeignKey("canvas_sizes.id"), nullable=False)
+    photo_id = Column(Integer, ForeignKey("photos.id"))
 
-    x_mm = db.Column(db.Float, nullable=False, default=0.0)
-    y_mm = db.Column(db.Float, nullable=False, default=0.0)
-    rotation_deg = db.Column(db.Float, nullable=False, default=0.0)
-    z = db.Column(db.Integer, nullable=False, default=0)
-    label = db.Column(db.String(64))
+    x_mm = Column(Float, nullable=False, default=0.0)
+    y_mm = Column(Float, nullable=False, default=0.0)
+    rotation_deg = Column(Float, nullable=False, default=0.0)
+    z = Column(Integer, nullable=False, default=0)
+    label = Column(String(64))
 
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
-    canvas_size = db.relationship("CanvasSize")
-    photo = db.relationship("Photo")
+    canvas_size = relationship("CanvasSize")
+    photo = relationship("Photo")
 
     def to_dict(self):
         return {

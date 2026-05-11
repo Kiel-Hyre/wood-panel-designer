@@ -1,15 +1,17 @@
-Flask==3.0.3
-Flask-Cors==4.0.1
-Flask-JWT-Extended==4.6.0
-Flask-SQLAlchemy==3.1.1
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
 SQLAlchemy==2.0.34
-psycopg2-binary==2.9.9
-python-dotenv==1.0.1
-gunicorn==22.0.0
-boto3==1.35.36
-botocore==1.35.36
+PyJWT==2.9.0
+python-multipart==0.0.9
+pydantic==2.9.2
+email-validator==2.2.0
 Pillow==10.4.0
 reportlab==4.2.2
-pydantic==2.9.2
 pytest==8.3.3
-email-validator==2.2.0
+# Optional, only needed if you flip DATABASE_URL to postgres
+psycopg2-binary==2.9.9
+# Optional, only needed if you flip STORAGE_BACKEND=s3 (works with S3/MinIO/R2)
+boto3==1.35.36
+botocore==1.35.36
+# Optional, prod WSGI/ASGI runner alternative
+gunicorn==22.0.0

@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import io
 import zipfile
+
 from PIL import Image
 
-from . import s3
+from . import get_storage
 
 
 DPI = 300
@@ -35,6 +36,7 @@ def _resize_cover(img: Image.Image, target_w: int, target_h: int) -> Image.Image
 
 
 def build_print_master_zip(job, output: io.BytesIO) -> None:
+    storage = get_storage()
     z = zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED)
     manifest_lines = [
         f"Job: {job.id}",
@@ -51,7 +53,7 @@ def build_print_master_zip(job, output: io.BytesIO) -> None:
         w_px = mm_to_px(cs.width_mm)
         h_px = mm_to_px(cs.height_mm)
         if panel.photo and panel.photo.uploaded:
-            data = s3.get_bytes(panel.photo.object_key)
+            data = storage.get_bytes(panel.photo.object_key)
             with Image.open(io.BytesIO(data)) as im:
                 im = im.convert("RGB")
                 cropped = _resize_cover(im, w_px, h_px)
@@ -66,7 +68,6 @@ def build_print_master_zip(job, output: io.BytesIO) -> None:
                     f"({cs.width_mm}x{cs.height_mm} mm, {w_px}x{h_px} px @ {DPI} dpi)"
                 )
         else:
-            # Placeholder white tile so the operator notices a missing photo.
             blank = Image.new("RGB", (w_px, h_px), (255, 255, 255))
             buf = io.BytesIO()
             blank.save(buf, format="JPEG", dpi=(DPI, DPI), quality=85)

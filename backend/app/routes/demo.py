@@ -1,21 +1,21 @@
-from flask import Blueprint, jsonify
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..deps import get_current_user
+from ..models import User
 from ..services.demo import build_demo_job
-from ._helpers import current_user, err
 
-bp = Blueprint("demo", __name__)
+router = APIRouter(prefix="/api/demo", tags=["demo"])
 
 
-@bp.post("/seed")
-def seed_demo():
-    """Create a fully populated demo job for the signed-in customer.
-
-    Generates four placeholder photos (gradient JPEGs), uploads them to
-    object storage, and places them on a 2000x1500 mm wall in a gallery
-    arrangement. Status starts at ARRANGING so the customer can immediately
-    drag panels around or submit for review.
-    """
-    user = current_user()
+@router.post("/seed")
+def seed_demo(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Create a fully populated demo job for the signed-in customer."""
     if user.role != "customer":
-        return err("only customers can seed a demo job", 403)
-    job = build_demo_job(user.id)
-    return jsonify({"job": job.to_dict()})
+        raise HTTPException(403, "only customers can seed a demo job")
+    job = build_demo_job(db, user.id)
+    return {"job": job.to_dict()}

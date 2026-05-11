@@ -1,65 +1,70 @@
-from datetime import datetime
-from flask import Blueprint, jsonify
-from ..extensions import db
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..deps import require_operator
 from ..models import Job, JobStatus
-from ._helpers import operator_required
 
-bp = Blueprint("operator", __name__)
+router = APIRouter(prefix="/api/operator", tags=["operator"], dependencies=[Depends(require_operator)])
 
 
-@bp.get("/pipeline")
-@operator_required
-def pipeline():
-    """All jobs grouped by status."""
-    jobs = Job.query.order_by(Job.updated_at.desc()).all()
+@router.get("/pipeline")
+def pipeline(db: Session = Depends(get_db)):
+    jobs = db.scalars(select(Job).order_by(Job.updated_at.desc())).all()
     out: dict[str, list] = {s.value: [] for s in JobStatus}
     for j in jobs:
         out.setdefault(j.status, []).append(j.to_dict())
-    return jsonify({"pipeline": out})
+    return {"pipeline": out}
 
 
-def _set_status(job: Job, target: JobStatus):
+def _set_status(db: Session, job: Job, target: JobStatus):
     if not job.can_transition_to(target):
-        from flask import abort
-        abort(400, description=f"invalid transition {job.status} -> {target.value}")
+        raise HTTPException(400, f"invalid transition {job.status} -> {target.value}")
     job.status = target.value
-    db.session.commit()
+    db.commit()
+    db.refresh(job)
 
 
-@bp.post("/jobs/<int:job_id>/mark-printed")
-@operator_required
-def mark_printed(job_id: int):
-    job = Job.query.get_or_404(job_id)
-    _set_status(job, JobStatus.PRINTED)
-    return jsonify({"job": job.to_dict()})
+def _get_or_404(db: Session, job_id: int) -> Job:
+    job = db.get(Job, job_id)
+    if job is None:
+        raise HTTPException(404, "not found")
+    return job
 
 
-@bp.post("/jobs/<int:job_id>/mark-shipped")
-@operator_required
-def mark_shipped(job_id: int):
-    job = Job.query.get_or_404(job_id)
-    _set_status(job, JobStatus.SHIPPED)
-    return jsonify({"job": job.to_dict()})
+@router.post("/jobs/{job_id}/mark-printed")
+def mark_printed(job_id: int, db: Session = Depends(get_db)):
+    job = _get_or_404(db, job_id)
+    _set_status(db, job, JobStatus.PRINTED)
+    return {"job": job.to_dict()}
 
 
-@bp.post("/jobs/<int:job_id>/back-to-arranging")
-@operator_required
-def back_to_arranging(job_id: int):
+@router.post("/jobs/{job_id}/mark-shipped")
+def mark_shipped(job_id: int, db: Session = Depends(get_db)):
+    job = _get_or_404(db, job_id)
+    _set_status(db, job, JobStatus.SHIPPED)
+    return {"job": job.to_dict()}
+
+
+@router.post("/jobs/{job_id}/back-to-arranging")
+def back_to_arranging(job_id: int, db: Session = Depends(get_db)):
     """Operator hands the job back to the customer to keep editing.
 
     Allowed from PROOFING (rewind after proof was sent), or from
     ARRANGING with submitted_at set (operator received a submission and
     wants the customer to revise before proofing).
     """
-    job = Job.query.get_or_404(job_id)
+    job = _get_or_404(db, job_id)
     if job.status == JobStatus.PROOFING.value:
         job.status = JobStatus.ARRANGING.value
         job.submitted_at = None
-        db.session.commit()
-        return jsonify({"job": job.to_dict()})
+        db.commit()
+        db.refresh(job)
+        return {"job": job.to_dict()}
     if job.status == JobStatus.ARRANGING.value and job.submitted_at is not None:
         job.submitted_at = None
-        db.session.commit()
-        return jsonify({"job": job.to_dict()})
-    from flask import abort
-    abort(400, description="only allowed from PROOFING, or from ARRANGING after customer submitted")
+        db.commit()
+        db.refresh(job)
+        return {"job": job.to_dict()}
+    raise HTTPException(400, "only allowed from PROOFING, or from ARRANGING after customer submitted")

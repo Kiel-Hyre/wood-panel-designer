@@ -1,6 +1,8 @@
 import axios from 'axios'
 
-const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:8000'
+// Default to same-origin (frontend is served by the FastAPI backend).
+// Set VITE_API_BASE at build time if the backend lives elsewhere.
+const baseURL = import.meta.env.VITE_API_BASE || ''
 
 export const api = axios.create({ baseURL })
 
